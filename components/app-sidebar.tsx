@@ -696,13 +696,17 @@ useEffect(() => {
    *
    * Administrador y subadministrador siempre lo ven.
    *
-   * Por ahora conservamos tu lógica existente para
-   * los demás usuarios.
+   * Para el resto, se consulta el ModuleId de
+   * dbo.Modulos_Dgci.ModuleKey = 'control_Apertura' (= 8).
+   *
+   * IMPORTANTE: antes se consultaba el 5, que corresponde a
+   * 'avisos' (error de copia pegado de canSeeAvisos). Por eso
+   * un usuario con permiso sobre el módulo 8 no veía el ítem.
    */
   const canSeeControl =
     esAdministrador ||
     Boolean(perms?.allowAll) ||
-    allowedModuleSet.has(5);
+    allowedModuleSet.has(8);
 
   /*
    * MODULE ID 6

@@ -20,6 +20,41 @@ type Aviso = {
   FechaActualizacion: string | null;
 };
 
+// ============================================================
+// VERSIONES DE AVISOS VISTOS
+//
+// Un aviso se marca como visto guardando la versión
+// (FechaActualizacion) que vio el usuario. Así, si el
+// administrador EDITA el aviso, vuelve a mostrarse.
+//
+// IMPORTANTE: un aviso recién creado tiene
+// FechaActualizacion = NULL. Antes se guardaba null y el
+// filtro (!versionVista) lo interpretaba como "nunca lo
+// visto", por lo que el aviso reaparecía cada 5 segundos
+// aunque el usuario ya hubiera dado "Entendido".
+// ============================================================
+
+const VERSION_SIN_ACTUALIZAR = "sin-actualizacion";
+
+function normalizarVersion(valor: unknown): string {
+  if (valor === undefined || valor === null || valor === "") {
+    return VERSION_SIN_ACTUALIZAR;
+  }
+
+  return String(valor);
+}
+
+function leerAvisosVistos(): Record<string, unknown> {
+  try {
+    return JSON.parse(
+      sessionStorage.getItem("avisos_vistos") || "{}"
+    );
+  } catch {
+    // Si el almacenamiento está corrupto, se empieza de cero
+    return {};
+  }
+}
+
 export default function AvisoSistemaModal() {
   const [avisos, setAvisos] = useState<Aviso[]>([]);
   const [avisoActual, setAvisoActual] = useState<Aviso | null>(null);
@@ -35,20 +70,22 @@ const cargarAvisos = async () => {
     if (data.ok) {
       const nuevosAvisos = data.avisos || [];
 
-     const vistos = JSON.parse(
-  sessionStorage.getItem("avisos_vistos") || "{}"
-);
+     const vistos = leerAvisosVistos();
 
 const pendientes = nuevosAvisos.filter((aviso: Aviso) => {
   const versionVista = vistos[aviso.Id];
 
-  // Nunca lo ha visto
-  if (!versionVista) {
+  // Clave ausente = nunca lo ha visto
+  if (versionVista === undefined) {
     return true;
   }
 
-  // Si fue actualizado después de que lo vio
-  return versionVista !== aviso.FechaActualizacion;
+  // Si fue actualizado después de que lo vio, vuelve a mostrarse.
+  // (también cubre los registros null del guardado antiguo)
+  return (
+    normalizarVersion(versionVista) !==
+    normalizarVersion(aviso.FechaActualizacion)
+  );
 });
 
       setAvisos(pendientes);
@@ -134,12 +171,14 @@ const pendientes = nuevosAvisos.filter((aviso: Aviso) => {
 const cerrarAviso = () => {
   if (!avisoActual) return;
 
-  const vistos = JSON.parse(
-    sessionStorage.getItem("avisos_vistos") || "{}"
-  );
+  const vistos = leerAvisosVistos();
 
-  vistos[avisoActual.Id] =
-    avisoActual.FechaActualizacion;
+  // Se guarda la versión vista. Si el aviso aún no tiene
+  // FechaActualizacion (NULL en BD) se guarda un centinela
+  // no vacío, para que el filtro lo reconozca como visto.
+  vistos[avisoActual.Id] = normalizarVersion(
+    avisoActual.FechaActualizacion
+  );
 
   sessionStorage.setItem(
     "avisos_vistos",

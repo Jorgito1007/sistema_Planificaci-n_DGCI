@@ -157,8 +157,8 @@ const [anchoTabla, setAnchoTabla] = useState(2200);
 const [roleKey, setRoleKey] = useState("");
 
 const puedeEditarTextoPregunta =
-  roleKey === "Administrador" ||
-  roleKey === "SubAdministrador";
+  String(roleKey).trim().toLowerCase() === "administrador" ||
+  String(roleKey).trim().toLowerCase() === "subadministrador";
 
 
   const [open, setOpen] = useState(false);

@@ -26,6 +26,28 @@ import {
 ============================================================ */
 
 export async function POST(req: NextRequest) {
+  /* ============================================================
+     TRANSACCIÓN DEL GUARDADO
+
+     Se declara fuera del try para poder revertirla desde el catch.
+  ============================================================ */
+  let tx: sql.Transaction | null = null;
+
+  /**
+   * Revierte la transacción (si sigue abierta) y la deja en null
+   * para que ni el catch ni un return posterior lo intenten otra vez.
+   */
+  const revertir = async () => {
+    const t = tx;
+    tx = null;
+    if (!t) return;
+    try {
+      await t.rollback();
+    } catch {
+      // SQL Server pudo haber revertido la transacción por su cuenta
+    }
+  };
+
   try {
     /* ========================================================
        1. VERIFICAR APERTURA DEL SISTEMA
@@ -100,7 +122,20 @@ export async function POST(req: NextRequest) {
        3. CONEXIÓN
     ======================================================== */
 
-    const pool = await getPool();
+    const poolBase = await getPool();
+
+    /**
+     * Conexión que usan todas las consultas de esta ruta.
+     *
+     * Al abrirse la transacción (sección 8) se reasigna a ella, de
+     * modo que todos los statements siguientes corran sobre la MISMA
+     * conexión transaccional. Así, si el guardado falla a mitad de
+     * camino, el rollback deshace también la limpieza de preguntas
+     * que hace el SP de cabecera y no se pierden los datos previos.
+     *
+     * Mientras no haya transacción apunta al pool normal.
+     */
+    let pool: sql.ConnectionPool | sql.Transaction = poolBase;
 
     /* ========================================================
        4. USUARIO ACTUAL
@@ -292,6 +327,25 @@ export async function POST(req: NextRequest) {
       | null = null;
 
     /* ========================================================
+       TRANSACCIÓN
+
+       El guardado completo (cabecera + preguntas + borrados)
+       corre atómico.
+
+       IMPORTANTE: el SP de cabecera ELIMINA todas las preguntas
+       previas del principio antes de que la ruta las reinserte.
+       Sin transacción, un fallo a mitad dejaba el principio vacío
+       y se perdían los datos. Con transacción, el rollback
+       restaura el estado anterior completo.
+    ======================================================== */
+
+    tx = new sql.Transaction(poolBase);
+    await tx.begin();
+
+    // De aquí en adelante pool.request() queda ligado a la transacción
+    pool = tx;
+
+    /* ========================================================
        ADMIN / SUBADMIN
     ======================================================== */
 
@@ -355,6 +409,7 @@ export async function POST(req: NextRequest) {
         );
 
       if (!evaluacionPrincipioId) {
+        await revertir();
         return NextResponse.json(
           {
             ok: false,
@@ -412,6 +467,7 @@ export async function POST(req: NextRequest) {
         );
 
       if (!evaluacionPrincipioId) {
+        await revertir();
         return NextResponse.json(
           {
             ok: false,
@@ -909,6 +965,7 @@ export async function POST(req: NextRequest) {
         }
 
         if (!questionId) {
+          await revertir();
           return NextResponse.json(
             {
               ok: false,
@@ -959,6 +1016,7 @@ export async function POST(req: NextRequest) {
           preguntaValida.recordset
             .length === 0
         ) {
+          await revertir();
           return NextResponse.json(
             {
               ok: false,
@@ -1019,6 +1077,7 @@ export async function POST(req: NextRequest) {
           permisoPregunta.recordset
             .length === 0
         ) {
+          await revertir();
           return NextResponse.json(
             {
               ok: false,
@@ -1254,14 +1313,20 @@ export async function POST(req: NextRequest) {
     }
 
     /* ========================================================
-       13. RESPUESTA
+       13. CONFIRMAR TRANSACCIÓN Y RESPUESTA
     ======================================================== */
+
+    await tx.commit();
+    tx = null;
 
     return NextResponse.json({
       ok: true,
       evaluacionPrincipioId,
     });
   } catch (error: any) {
+    // Falló con la transacción abierta: se deshace todo lo guardado
+    await revertir();
+
     console.error(
       "Error guardando evaluación:",
       error
