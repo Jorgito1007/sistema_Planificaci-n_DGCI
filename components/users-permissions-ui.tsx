@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
-import { Pencil, Trash2, Eye, EyeOff, KeyRound, Lock, Unlock, Loader2 } from "lucide-react";
+import { Pencil, Trash2, Eye, EyeOff, KeyRound, Lock, Unlock, Loader2, Timer, RefreshCw, Copy, Check, Mail } from "lucide-react";
 import Swal from "sweetalert2";
 import { useRouter } from "next/navigation";
 import { escapeHtml } from "@/lib/sanitize-html";
@@ -40,6 +40,16 @@ const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
 const [resettingUserId, setResettingUserId] = useState<string | null>(null);
 const [changingStatusUserId, setChangingStatusUserId] = useState<string | null>(null);
 const [openSubmoduleId, setOpenSubmoduleId] = useState<string | null>(null);
+
+// ============================================================
+// CONTRASEÑA TEMPORAL
+// ============================================================
+const [tempTarget, setTempTarget] = useState<UserRow | null>(null);
+const [tempPassword, setTempPassword] = useState("");
+const [tempSaved, setTempSaved] = useState("");
+const [tempCopied, setTempCopied] = useState(false);
+const [tempBusy, setTempBusy] = useState<string | null>(null);
+const [tempMsg, setTempMsg] = useState<{ tipo: "ok" | "error" | "aviso"; texto: string } | null>(null);
 
 async function openEdit(u: UserRow) {
   setEditTarget(u);
@@ -666,6 +676,172 @@ async function handleResetPassword(u: UserRow) {
 }
 
 // ============================================================
+// CONTRASEÑA TEMPORAL
+//
+// Asigna una contraseña temporal y la MUESTRA EN PANTALLA,
+// con el objetivo de que el administrador pueda entrar con
+// ese usuario y comprobar que realmente ve todos los módulos
+// que se le asignaron, antes de entregarle su contraseña
+// definitiva.
+//
+// En dbo.Usuarios_Dgci solo se guarda el hash (bcrypt) y
+// MustChangePassword = 1; el texto plano solo existe en este
+// momento y no es recuperable después.
+// ============================================================
+
+function abrirPasswordTemporal(u: UserRow) {
+  setTempTarget(u);
+  setTempPassword("");
+  setTempSaved("");
+  setTempCopied(false);
+  setTempMsg(null);
+  setTempBusy(null);
+}
+
+function cerrarPasswordTemporal() {
+  setTempTarget(null);
+  setTempPassword("");
+  setTempSaved("");
+  setTempCopied(false);
+  setTempMsg(null);
+  setTempBusy(null);
+}
+
+async function enviarPasswordTemporal(op: {
+  generar?: boolean;
+  sendEmail?: boolean;
+}) {
+  if (!tempTarget) return;
+
+  const limpio = String(tempPassword || "").trim();
+
+  if (!op.generar && !limpio) {
+    setTempMsg({
+      tipo: "error",
+      texto: "Genere o escriba una contraseña primero.",
+    });
+
+    return;
+  }
+
+  try {
+    setTempBusy(
+      op.generar
+        ? "generar"
+        : op.sendEmail
+          ? "correo"
+          : "guardar"
+    );
+
+    setTempMsg(null);
+
+    const res = await fetch(
+      `/api/admin/users/${tempTarget.id}/temp-password`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          op.generar
+            ? { sendEmail: op.sendEmail === true }
+            : { password: limpio, sendEmail: op.sendEmail === true }
+        ),
+      }
+    );
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      setTempMsg({
+        tipo: "error",
+        texto:
+          data?.error ||
+          data?.detail ||
+          "No se pudo guardar la contraseña temporal.",
+      });
+
+      return;
+    }
+
+    const nueva = String(data?.temporaryPassword || "");
+
+    setTempPassword(nueva);
+    setTempSaved(nueva);
+    setTempCopied(false);
+
+    if (data?.warning) {
+      setTempMsg({
+        tipo: "aviso",
+        texto: String(data.warning),
+      });
+    } else if (data?.emailSent) {
+      setTempMsg({
+        tipo: "ok",
+        texto: "Contraseña guardada y enviada al correo institucional.",
+      });
+    } else if (op.generar) {
+      setTempMsg({
+        tipo: "ok",
+        texto: "Contraseña generada y guardada. Ya puede copiarla.",
+      });
+    } else {
+      setTempMsg({
+        tipo: "ok",
+        texto: "Contraseña guardada.",
+      });
+    }
+  } catch {
+    setTempMsg({
+      tipo: "error",
+      texto: "No se pudo conectar con el servidor.",
+    });
+  } finally {
+    setTempBusy(null);
+  }
+}
+
+async function copiarPasswordTemporal() {
+  const texto = String(tempPassword || "").trim();
+
+  if (!texto) return;
+
+  try {
+    // navigator.clipboard solo existe en contexto seguro
+    // (https o localhost). En http://sci... usamos el
+    // respaldo con textarea + execCommand.
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(texto);
+    } else {
+      const ta = document.createElement("textarea");
+
+      ta.value = texto;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+
+      const ok = document.execCommand("copy");
+
+      document.body.removeChild(ta);
+
+      if (!ok) throw new Error("copy no soportado");
+    }
+
+    setTempCopied(true);
+
+    window.setTimeout(() => setTempCopied(false), 2000);
+  } catch {
+    setTempMsg({
+      tipo: "error",
+      texto:
+        "No se pudo copiar. Seleccione la contraseña y cópiela manualmente.",
+    });
+  }
+}
+
+// ============================================================
 // BLOQUEAR / DESBLOQUEAR USUARIO
 // ============================================================
 
@@ -907,6 +1083,12 @@ const res = await fetch(`/api/admin/users/${editTarget.id}`, {
   const adminUsers = users.filter((u) => String(u.role || "").toLowerCase() === "administrador").length;
   const rolesCount = new Set(users.map((u) => String(u.role || "").toLowerCase()).filter(Boolean)).size;
 
+// ============================================================
+// CONTRASEÑA TEMPORAL (valores derivados para el diálogo)
+// ============================================================
+const tempDisponible = tempPassword.trim().length > 0;
+const tempDirty = tempPassword.trim() !== tempSaved;
+
 if (!mounted) {
   return null;
 }
@@ -1070,6 +1252,16 @@ if (!mounted) {
                 <Pencil className="h-4 w-4" />
               </button>
 
+              {/* CONTRASEÑA TEMPORAL */}
+              <button
+                type="button"
+                onClick={() => abrirPasswordTemporal(u)}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-violet-50 text-violet-700 transition hover:bg-violet-100 hover:text-violet-900"
+                title="Asignar contraseña temporal (verificar módulos)"
+              >
+                <Timer className="h-4 w-4" />
+              </button>
+
               {/* REINICIAR CONTRASEÑA */}
               <button
                 type="button"
@@ -1176,6 +1368,151 @@ if (!mounted) {
       >
         Eliminar
       </AlertDialogAction>
+    </AlertDialogFooter>
+  </AlertDialogContent>
+</AlertDialog>
+
+{/* =========================================================
+    CONTRASEÑA TEMPORAL
+========================================================= */}
+<AlertDialog
+  open={!!tempTarget}
+  onOpenChange={(open) => {
+    if (!open && !tempBusy) cerrarPasswordTemporal();
+  }}
+>
+  <AlertDialogContent className="sm:max-w-lg">
+    <AlertDialogHeader>
+      <AlertDialogTitle className="flex items-center gap-2">
+        <Timer className="h-4 w-4 text-violet-600" />
+        Contraseña temporal
+      </AlertDialogTitle>
+
+      <AlertDialogDescription>
+        Asigne una contraseña temporal para entrar con este usuario y
+        verificar que ve todos los módulos asignados, antes de entregarle
+        su contraseña definitiva. Al iniciar sesión, el sistema le
+        pedirá cambiarla.
+      </AlertDialogDescription>
+    </AlertDialogHeader>
+
+    {/* Usuario */}
+    <div className="rounded-lg border bg-slate-50 px-3 py-2 text-sm">
+      <div className="font-medium">
+        {tempTarget?.full_name || "-"}
+      </div>
+      <div className="text-muted-foreground">
+        {tempTarget?.email}
+      </div>
+    </div>
+
+    {/* Contraseña */}
+    <div className="space-y-2">
+      <label
+        htmlFor="temp-password"
+        className="text-sm font-medium"
+      >
+        Contraseña temporal
+      </label>
+
+      <div className="flex gap-2">
+        <Input
+          id="temp-password"
+          value={tempPassword}
+          onChange={(e) => {
+            setTempPassword(e.target.value);
+            setTempMsg(null);
+          }}
+          placeholder="Genere una o escriba una"
+          className="font-mono"
+          autoComplete="new-password"
+          spellCheck={false}
+        />
+
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          title="Generar una contraseña segura"
+          disabled={!!tempBusy}
+          onClick={() => enviarPasswordTemporal({ generar: true })}
+        >
+          {tempBusy === "generar" ? (
+            <Loader2 className="animate-spin" />
+          ) : (
+            <RefreshCw />
+          )}
+        </Button>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          title="Copiar contraseña"
+          disabled={!tempDisponible}
+          onClick={copiarPasswordTemporal}
+        >
+          {tempCopied ? <Check className="text-emerald-600" /> : <Copy />}
+        </Button>
+      </div>
+
+      <p className="text-xs text-muted-foreground">
+        Mínimo 8 caracteres, al menos una letra y un número, sin espacios.
+        {tempSaved === ""
+          ? " Todavía no se ha guardado."
+          : tempDirty
+            ? " Tiene cambios sin guardar."
+            : " Guardada en la base de datos."}
+      </p>
+    </div>
+
+    {/* Mensaje del servidor */}
+    {tempMsg && (
+      <div
+        className={`rounded-lg border px-3 py-2 text-xs ${
+          tempMsg.tipo === "ok"
+            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+            : tempMsg.tipo === "aviso"
+              ? "border-amber-200 bg-amber-50 text-amber-700"
+              : "border-red-200 bg-red-50 text-red-700"
+        }`}
+        role="status"
+      >
+        {tempMsg.texto}
+      </div>
+    )}
+
+    <AlertDialogFooter>
+      <AlertDialogCancel disabled={!!tempBusy}>
+        Cerrar
+      </AlertDialogCancel>
+
+      <Button
+        type="button"
+        variant="outline"
+        disabled={!tempDisponible || !!tempBusy}
+        onClick={() => enviarPasswordTemporal({ sendEmail: true })}
+      >
+        {tempBusy === "correo" ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <Mail />
+        )}
+        Enviar correo
+      </Button>
+
+      <Button
+        type="button"
+        disabled={!tempDisponible || !tempDirty || !!tempBusy}
+        onClick={() => enviarPasswordTemporal({})}
+      >
+        {tempBusy === "guardar" ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <Check />
+        )}
+        Guardar
+      </Button>
     </AlertDialogFooter>
   </AlertDialogContent>
 </AlertDialog>
